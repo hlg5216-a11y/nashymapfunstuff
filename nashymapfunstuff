@@ -1,0 +1,512 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Nashville Spring Break Map (Food + Fun, No Bars)</title>
+
+  <!-- Leaflet -->
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+    crossorigin=""
+  />
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+    crossorigin=""
+  ></script>
+
+  <!-- Marker clustering -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css" />
+  <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+
+  <style>
+    html, body { height: 100%; margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; }
+    #app { height: 100%; display: grid; grid-template-columns: 420px 1fr; }
+    #sidebar { border-right: 1px solid #ddd; padding: 12px; overflow: auto; }
+    #map { height: 100%; }
+
+    .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+    input[type="text"] { width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 10px; }
+    input[type="number"] { padding: 6px; border: 1px solid #ccc; border-radius: 10px; width: 90px; }
+    button { padding: 8px 10px; border: 1px solid #ccc; border-radius: 10px; cursor: pointer; background: #fff; }
+    button:hover { background: #f6f6f6; }
+
+    .meta { color:#555; font-size:12px; margin-top:8px; line-height:1.35; }
+    .loading { color:#333; font-size:12px; margin-top:8px; }
+    .error { color:#b00020; font-size:12px; margin-top:8px; white-space: pre-wrap; }
+
+    .filters { display:grid; gap:6px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed #ddd; }
+    .filters h3 { margin: 0 0 6px; font-size: 13px; color:#222; }
+    label { font-size: 12px; color:#222; display:flex; align-items:center; gap:8px; }
+
+    .count { font-weight:700; margin: 12px 0 6px; }
+    .list { display:grid; gap:8px; }
+    .card { border:1px solid #e5e5e5; border-radius:12px; padding:10px; cursor:pointer; background:#fff; }
+    .card:hover { background:#fafafa; }
+    .name { font-weight:650; }
+    .chips { display:flex; gap:6px; flex-wrap:wrap; margin-top:6px; }
+    .chip { display:inline-block; font-size:11px; padding:2px 8px; border:1px solid #ddd; border-radius:999px; color:#444; }
+    .addr { color:#666; font-size:12px; margin-top:4px; }
+    .tiny { color:#777; font-size:11px; margin-top:4px; }
+
+    .smallbtn { padding: 6px 8px; border-radius: 10px; }
+  </style>
+</head>
+
+<body>
+  <div id="app">
+    <div id="sidebar">
+      <div class="row">
+        <input id="address" type="text" value="205 Demonbreun Street, Nashville, TN 37201" />
+        <button id="run">Run</button>
+      </div>
+
+      <div class="row" style="margin-top:10px;">
+        <div style="font-size:12px;color:#555;">Radius (miles):</div>
+        <input id="radiusMiles" type="number" min="0.1" step="0.1" value="1.5" />
+        <button id="fit">Fit</button>
+        <button id="selectAll" class="smallbtn">All</button>
+        <button id="selectNone" class="smallbtn">None</button>
+      </div>
+
+      <div class="filters">
+        <h3>Food</h3>
+        <label><input type="checkbox" id="f_coffee" checked> Coffee shops</label>
+        <label><input type="checkbox" id="f_latenight" checked> Late night food</label>
+        <label><input type="checkbox" id="f_restaurants" checked> Restaurants</label>
+        <label><input type="checkbox" id="f_dessert" checked> Dessert</label>
+
+        <h3 style="margin-top:8px;">Fun</h3>
+        <label><input type="checkbox" id="f_activities" checked> Activities (arcade, bowling, karaoke, etc.)</label>
+        <label><input type="checkbox" id="f_photoops" checked> Photo ops / landmarks</label>
+        <label><input type="checkbox" id="f_parks" checked> Parks / outdoor</label>
+        <label><input type="checkbox" id="f_shopping" checked> Shopping</label>
+      </div>
+
+      <div class="meta">
+        Data: OpenStreetMap via Overpass. This map <b>excludes</b> anything tagged as
+        <code>amenity=bar</code>, <code>amenity=pub</code>, or <code>amenity=nightclub</code>.
+      </div>
+
+      <div id="status" class="loading"></div>
+      <div id="err" class="error"></div>
+
+      <div id="count" class="count"></div>
+      <div id="list" class="list"></div>
+    </div>
+
+    <div id="map"></div>
+  </div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const milesToMeters = (m) => Math.round(Number(m) * 1609.344);
+
+  function escapeHtml(s) {
+    return (s ?? "").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+  function niceAddress(tags) {
+    const parts = [];
+    if (tags["addr:housenumber"]) parts.push(tags["addr:housenumber"]);
+    if (tags["addr:street"]) parts.push(tags["addr:street"]);
+    const line1 = parts.join(" ");
+    const city = tags["addr:city"] || "";
+    const state = tags["addr:state"] || "";
+    const postcode = tags["addr:postcode"] || "";
+    const line2 = [city, state].filter(Boolean).join(", ") + (postcode ? ` ${postcode}` : "");
+    return [line1, line2].filter(x => x && x.trim()).join(" • ");
+  }
+
+  // Map
+  const map = L.map("map").setView([36.1627, -86.7816], 13);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution: '&copy; OpenStreetMap contributors'
+  }).addTo(map);
+
+  const markers = L.markerClusterGroup();
+  map.addLayer(markers);
+
+  let hotelMarker = null;
+  let radiusCircle = null;
+  let lastBounds = null;
+
+  const statusEl = $("status");
+  const errEl = $("err");
+  const listEl = $("list");
+  const countEl = $("count");
+
+  function setStatus(msg) { statusEl.textContent = msg || ""; }
+  function setError(msg) { errEl.textContent = msg || ""; }
+
+  // Geocode
+  async function geocode(address) {
+    const url = "https://nominatim.openstreetmap.org/search?format=json&limit=1&q=" + encodeURIComponent(address);
+    const res = await fetch(url, { headers: { "Accept": "application/json" } });
+    if (!res.ok) throw new Error("Geocoding failed: HTTP " + res.status);
+    const data = await res.json();
+    if (!data.length) throw new Error("No results found for address.");
+    return { lat: Number(data[0].lat), lon: Number(data[0].lon), display: data[0].display_name };
+  }
+
+  // Filter states
+  function getFilters() {
+    return {
+      coffee: $("f_coffee").checked,
+      latenight: $("f_latenight").checked,
+      restaurants: $("f_restaurants").checked,
+      dessert: $("f_dessert").checked,
+      activities: $("f_activities").checked,
+      photoops: $("f_photoops").checked,
+      parks: $("f_parks").checked,
+      shopping: $("f_shopping").checked,
+    };
+  }
+
+  function anySelected(f) {
+    return Object.values(f).some(Boolean);
+  }
+
+  function isExcludedBarThing(tags) {
+    const a = tags?.amenity;
+    return a === "bar" || a === "pub" || a === "nightclub";
+  }
+
+  // Category detection
+  function classify(tags) {
+    const a = tags?.amenity || "";
+    const t = tags?.tourism || "";
+    const l = tags?.leisure || "";
+    const shop = tags?.shop || "";
+
+    // Coffee
+    if (a === "cafe") return { bucket: "Coffee", key: "coffee" };
+
+    // Food (general + late night candidate)
+    if (["restaurant","fast_food","food_court"].includes(a)) return { bucket: "Restaurants", key: "restaurants" };
+
+    // Dessert
+    if (a === "ice_cream") return { bucket: "Dessert", key: "dessert" };
+    // OSM sometimes uses shop tags for sweets
+    if (shop === "bakery" || shop === "confectionery") return { bucket: "Dessert", key: "dessert" };
+
+    // Activities
+    if (["cinema","theatre","arts_centre","events_venue","bowling_alley"].includes(a)) return { bucket: "Activities", key: "activities" };
+    if (l === "sports_centre" || l === "stadium" || l === "fitness_centre") return { bucket: "Activities", key: "activities" };
+
+    // Photo ops / landmarks
+    if (t === "attraction" || t === "gallery" || t === "museum") return { bucket: "Photo ops", key: "photoops" };
+
+    // Parks / outdoor
+    if (l === "park" || l === "garden") return { bucket: "Parks", key: "parks" };
+    if (t === "zoo" || t === "theme_park") return { bucket: "Activities", key: "activities" };
+
+    // Shopping
+    if (shop === "mall") return { bucket: "Shopping", key: "shopping" };
+    if (shop && ["clothes","shoes","department_store","gift","variety_store","beauty","jewelry","boutique"].includes(shop)) {
+      return { bucket: "Shopping", key: "shopping" };
+    }
+
+    // Fallbacks
+    if (tags?.amenity === "marketplace") return { bucket: "Shopping", key: "shopping" };
+
+    return { bucket: "Place", key: null };
+  }
+
+  // Late-night heuristic (best effort; only works if OSM has hours)
+  function isLateNight(tags) {
+    const oh = (tags?.opening_hours || "").toLowerCase();
+    // Simple heuristic: if it contains 00:00, 01:00, 02:00, 03:00, 04:00 etc.
+    // This is imperfect, but helpful when data exists.
+    return /(00:00|01:00|02:00|03:00|04:00|24\/7|24\/ 7)/.test(oh);
+  }
+
+  function elementToPoint(el) {
+    if (el.type === "node") return { lat: el.lat, lon: el.lon };
+    if (el.center) return { lat: el.center.lat, lon: el.center.lon };
+    return null;
+  }
+
+  function elementName(el) {
+    const t = el.tags || {};
+    return t.name || t["name:en"] || "(Unnamed place)";
+  }
+
+  function buildPopup(el, bucket, extras) {
+    const t = el.tags || {};
+    const name = escapeHtml(elementName(el));
+    const addr = escapeHtml(niceAddress(t));
+    const website = t.website || t["contact:website"] || "";
+    const osmUrl = `https://www.openstreetmap.org/${el.type}/${el.id}`;
+    const chips = [bucket, ...extras].filter(Boolean).map(x => `<span class="chip">${escapeHtml(x)}</span>`).join(" ");
+
+    return `
+      <div style="min-width:220px">
+        <div style="font-weight:700;margin-bottom:6px">${name}</div>
+        <div class="chips" style="margin-bottom:6px">${chips}</div>
+        ${addr ? `<div style="color:#555;font-size:12px;margin-bottom:6px">${addr}</div>` : ""}
+        ${website ? `<div style="font-size:12px"><a href="${escapeHtml(website)}" target="_blank" rel="noreferrer">Website</a></div>` : ""}
+        <div style="font-size:12px;margin-top:6px">
+          <a href="${osmUrl}" target="_blank" rel="noreferrer">Open in OpenStreetMap</a>
+        </div>
+      </div>
+    `;
+  }
+
+  // Overpass query builder based on filter toggles
+  function overpassQuery(lat, lon, r, f) {
+    const q = [];
+
+    // Coffee (amenity=cafe)
+    if (f.coffee) {
+      q.push(`
+        node["amenity"="cafe"](around:${r},${lat},${lon});
+        way["amenity"="cafe"](around:${r},${lat},${lon});
+        relation["amenity"="cafe"](around:${r},${lat},${lon});
+      `);
+    }
+
+    // Restaurants + fast food + food courts
+    if (f.restaurants || f.latenight) {
+      q.push(`
+        node["amenity"~"restaurant|fast_food|food_court"](around:${r},${lat},${lon});
+        way["amenity"~"restaurant|fast_food|food_court"](around:${r},${lat},${lon});
+        relation["amenity"~"restaurant|fast_food|food_court"](around:${r},${lat},${lon});
+      `);
+    }
+
+    // Dessert (ice cream + bakery/confectionery shops)
+    if (f.dessert) {
+      q.push(`
+        node["amenity"="ice_cream"](around:${r},${lat},${lon});
+        way["amenity"="ice_cream"](around:${r},${lat},${lon});
+        relation["amenity"="ice_cream"](around:${r},${lat},${lon});
+
+        node["shop"~"bakery|confectionery"](around:${r},${lat},${lon});
+        way["shop"~"bakery|confectionery"](around:${r},${lat},${lon});
+        relation["shop"~"bakery|confectionery"](around:${r},${lat},${lon});
+      `);
+    }
+
+    // Activities
+    if (f.activities) {
+      q.push(`
+        node["amenity"~"cinema|theatre|arts_centre|events_venue|bowling_alley"](around:${r},${lat},${lon});
+        way["amenity"~"cinema|theatre|arts_centre|events_venue|bowling_alley"](around:${r},${lat},${lon});
+        relation["amenity"~"cinema|theatre|arts_centre|events_venue|bowling_alley"](around:${r},${lat},${lon});
+
+        node["leisure"~"sports_centre|stadium|fitness_centre"](around:${r},${lat},${lon});
+        way["leisure"~"sports_centre|stadium|fitness_centre"](around:${r},${lat},${lon});
+        relation["leisure"~"sports_centre|stadium|fitness_centre"](around:${r},${lat},${lon});
+
+        node["tourism"~"zoo|theme_park"](around:${r},${lat},${lon});
+        way["tourism"~"zoo|theme_park"](around:${r},${lat},${lon});
+        relation["tourism"~"zoo|theme_park"](around:${r},${lat},${lon});
+      `);
+    }
+
+    // Photo ops / landmarks
+    if (f.photoops) {
+      q.push(`
+        node["tourism"~"attraction|museum|gallery"](around:${r},${lat},${lon});
+        way["tourism"~"attraction|museum|gallery"](around:${r},${lat},${lon});
+        relation["tourism"~"attraction|museum|gallery"](around:${r},${lat},${lon});
+      `);
+    }
+
+    // Parks / outdoor
+    if (f.parks) {
+      q.push(`
+        node["leisure"~"park|garden"](around:${r},${lat},${lon});
+        way["leisure"~"park|garden"](around:${r},${lat},${lon});
+        relation["leisure"~"park|garden"](around:${r},${lat},${lon});
+      `);
+    }
+
+    // Shopping
+    if (f.shopping) {
+      q.push(`
+        node["shop"="mall"](around:${r},${lat},${lon});
+        way["shop"="mall"](around:${r},${lat},${lon});
+        relation["shop"="mall"](around:${r},${lat},${lon});
+
+        node["shop"~"clothes|shoes|department_store|gift|variety_store|beauty|jewelry|boutique"](around:${r},${lat},${lon});
+        way["shop"~"clothes|shoes|department_store|gift|variety_store|beauty|jewelry|boutique"](around:${r},${lat},${lon});
+        relation["shop"~"clothes|shoes|department_store|gift|variety_store|beauty|jewelry|boutique"](around:${r},${lat},${lon});
+
+        node["amenity"="marketplace"](around:${r},${lat},${lon});
+        way["amenity"="marketplace"](around:${r},${lat},${lon});
+        relation["amenity"="marketplace"](around:${r},${lat},${lon});
+      `);
+    }
+
+    return `
+      [out:json][timeout:70];
+      (
+        ${q.join("\n")}
+      );
+      out center tags;
+    `.trim();
+  }
+
+  async function fetchPlaces(lat, lon, r, f) {
+    const query = overpassQuery(lat, lon, r, f);
+    const res = await fetch("https://overpass-api.de/api/interpreter", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8" },
+      body: "data=" + encodeURIComponent(query)
+    });
+    if (!res.ok) throw new Error("Overpass failed: HTTP " + res.status);
+    const data = await res.json();
+    return data.elements || [];
+  }
+
+  function clearResults() {
+    markers.clearLayers();
+    listEl.innerHTML = "";
+    countEl.textContent = "";
+    lastBounds = null;
+  }
+
+  async function run() {
+    setError("");
+    clearResults();
+
+    const address = $("address").value.trim();
+    const r = milesToMeters($("radiusMiles").value);
+    const f = getFilters();
+
+    if (!anySelected(f)) throw new Error("Turn on at least one category.");
+
+    setStatus("Finding the center point…");
+    const { lat, lon, display } = await geocode(address);
+
+    if (hotelMarker) map.removeLayer(hotelMarker);
+    if (radiusCircle) map.removeLayer(radiusCircle);
+
+    hotelMarker = L.marker([lat, lon]).addTo(map).bindPopup(`<b>Center</b><br>${escapeHtml(display)}`);
+    radiusCircle = L.circle([lat, lon], { radius: r, weight: 2, fillOpacity: 0.05 }).addTo(map);
+
+    setStatus("Loading spring break spots…");
+    const elsRaw = await fetchPlaces(lat, lon, r, f);
+
+    // Remove bars/pubs/nightclubs + de-dupe by type/id
+    const seen = new Set();
+    const els = [];
+    for (const el of elsRaw) {
+      if (isExcludedBarThing(el.tags || {})) continue;
+      const key = `${el.type}/${el.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      els.push(el);
+    }
+
+    const items = [];
+    for (const el of els) {
+      const pt = elementToPoint(el);
+      if (!pt) continue;
+
+      const tags = el.tags || {};
+      const name = elementName(el);
+      const addr = niceAddress(tags);
+
+      const c = classify(tags);
+      let bucket = c.bucket;
+      let filterKey = c.key;
+
+      // Late-night: only show if toggle is on AND place looks late-night (when hours exist)
+      const extras = [];
+      if (f.latenight && filterKey === "restaurants") {
+        if (isLateNight(tags)) {
+          extras.push("Late night");
+        } else {
+          // if user only wants late-night and restaurant isn't late-night, hide it
+          // (if restaurants toggle is also on, keep it)
+          if (!f.restaurants) continue;
+        }
+      }
+
+      // Respect toggles (if classify found a key)
+      if (filterKey) {
+        if (!f[filterKey]) continue;
+      } else {
+        // If we can't classify, skip to keep map clean
+        continue;
+      }
+
+      const m = L.marker([pt.lat, pt.lon]).bindPopup(buildPopup(el, bucket, extras));
+      markers.addLayer(m);
+
+      items.push({ name, addr, bucket, extras, el, marker: m, lat: pt.lat, lon: pt.lon });
+    }
+
+    // Sort: Food buckets first, then fun, then name
+    const bucketRank = (b) => ({
+      "Coffee": 0,
+      "Dessert": 1,
+      "Restaurants": 2,
+      "Activities": 3,
+      "Photo ops": 4,
+      "Parks": 5,
+      "Shopping": 6
+    }[b] ?? 99);
+
+    items.sort((a,b) => bucketRank(a.bucket) - bucketRank(b.bucket) || a.name.localeCompare(b.name));
+
+    countEl.textContent = `Found ${items.length} spots within ${$("radiusMiles").value} miles (bars excluded).`;
+    listEl.innerHTML = "";
+
+    for (const it of items) {
+      const card = document.createElement("div");
+      card.className = "card";
+      const chips = [it.bucket, ...(it.extras || [])].map(x => `<span class="chip">${escapeHtml(x)}</span>`).join("");
+      card.innerHTML = `
+        <div class="name">${escapeHtml(it.name)}</div>
+        <div class="chips">${chips}</div>
+        ${it.addr ? `<div class="addr">${escapeHtml(it.addr)}</div>` : `<div class="addr">No address listed</div>`}
+        <div class="tiny">${escapeHtml(it.el.type)} ${escapeHtml(String(it.el.id))}</div>
+      `;
+      card.addEventListener("click", () => {
+        map.setView([it.lat, it.lon], Math.max(map.getZoom(), 16));
+        it.marker.openPopup();
+      });
+      listEl.appendChild(card);
+    }
+
+    const group = L.featureGroup([hotelMarker, radiusCircle, markers]);
+    lastBounds = group.getBounds().pad(0.15);
+    map.fitBounds(lastBounds);
+
+    setStatus("");
+  }
+
+  // Buttons
+  $("run").addEventListener("click", async () => {
+    try { await run(); }
+    catch (e) { setStatus(""); setError(String(e?.message || e)); }
+  });
+  $("fit").addEventListener("click", () => { if (lastBounds) map.fitBounds(lastBounds); });
+
+  $("selectAll").addEventListener("click", () => {
+    ["f_coffee","f_latenight","f_restaurants","f_dessert","f_activities","f_photoops","f_parks","f_shopping"]
+      .forEach(id => $(id).checked = true);
+  });
+  $("selectNone").addEventListener("click", () => {
+    ["f_coffee","f_latenight","f_restaurants","f_dessert","f_activities","f_photoops","f_parks","f_shopping"]
+      .forEach(id => $(id).checked = false);
+  });
+
+  // Auto-run
+  (async () => {
+    try { await run(); }
+    catch (e) { setError(String(e?.message || e)); }
+    finally { setStatus(""); }
+  })();
+</script>
+</body>
+</html>
+
